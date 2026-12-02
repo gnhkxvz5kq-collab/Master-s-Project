@@ -138,7 +138,7 @@ def run_plot_1D(
     # 4. Plot voltage traces at selected cells
     # --------------------------------------------------
     #select all cells for now
-    selected_cells = np.arange(0,len(positions_mm), 3)
+    selected_cells = np.arange(0,len(positions_mm), 10)
 
     plt.figure(figsize=(10, 6))
 
@@ -375,8 +375,8 @@ def run_plot_1D(
 times, voltage_history = run_plot_1D(
     total_time = 500, 
     dt = 0.005, 
-    N_p = 40,
-    N_v = 30,
+    N_p = 100,
+    N_v = 100,
     cell_length_p = 0.000164,
     cell_length_v = 0.00002,
     sigma_i_p = 6 * 0.2,
