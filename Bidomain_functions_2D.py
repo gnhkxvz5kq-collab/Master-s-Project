@@ -1,46 +1,54 @@
+
 import numpy as np
-from scipy.sparse import diags, coo_matrix, bmat, csr_matrix
+from scipy.sparse import coo_matrix, csr_matrix, bmat
 from scipy.sparse.linalg import spsolve
 
-'''
-For now assume that it is a rectangular grid - define the number of cells wide and the number of cells long
-Also want to create this to also work within the coupled system 
-- this will affect how we define the conductivity matrix and set up for that solution
-'''
-def cell_locations(no_cells_width, no_cells_length, cell_length, cell_width):
-    '''
-    Define the x direction as the length and the y direction as the width
-    Each cell will have a set of coordinates to locate its centre:
-    - first index is the x coordinate, length
-    - second index is the y coordinate, width
-    
-    Assume rectangular shape geometry for now
-    '''
-    length = no_cells_length * cell_length
-    width = no_cells_width * cell_width 
-    total_cells = length * width 
 
-    positions_x = (np.arange(no_cells_length + 0.5)) * cell_length
-    positions_y = (np.arange(no_cells_width + 0.5)) * cell_width 
+def cell_locations(no_cells_width, no_cells_length,
+                   cell_length, cell_width):
+    """
+    Define the centre coordinates of each cell in a 2D rectangular grid.
 
-    final_positions = []
+    The x-direction represents tissue length.
+    The y-direction represents tissue width.
 
-    for x_position in positions_x:
-        for y_position in positions_y:
-            final_positions.append([x_position, y_position])
+    Returns
+    -------
+    positions : numpy.ndarray
+        Shape (Ny*Nx, 2), containing [x, y] coordinates
+        for each cell.
 
-    if total_cells != len(final_positions):
-        raise ValueError(
-            f"total number of cells is "
-            f"{total_cells}"
-            "but got a final array for positions with shape "
-            f"{final_positions.shape}"
-                         )
-    return np.asarray(final_positions)
+    Cell ordering:
+        First index: y position (row)
+        Second index: x position (column)
+    """
 
+    if no_cells_width <= 0 or no_cells_length <= 0:
+        raise ValueError("Number of cells must be positive.")
 
-import numpy as np
-from scipy.sparse import coo_matrix
+    if cell_length <= 0 or cell_width <= 0:
+        raise ValueError("Cell dimensions must be positive.")
+
+    positions_x = (
+        np.arange(no_cells_length) + 0.5
+    ) * cell_length
+
+    positions_y = (
+        np.arange(no_cells_width) + 0.5
+    ) * cell_width
+
+    X, Y = np.meshgrid(
+        positions_x,
+        positions_y,
+        indexing="xy"
+    )
+
+    positions = np.column_stack((
+        X.ravel(),
+        Y.ravel()
+    ))
+
+    return positions
 
 
 def variable_conductivity_matrix_2D(
@@ -50,123 +58,85 @@ def variable_conductivity_matrix_2D(
     conductivities
 ):
     """
-    Build a conservative cell-centred 2D anisotropic
-    conductivity operator using a finite-volume method.
+    Construct a conservative 2D anisotropic conductivity matrix
+    using a cell-centred finite-volume method.
 
-    Assumes longitudinal fibres are aligned with the x-axis
-    and transverse fibres with the y-axis.
+    Assumes fibres are aligned with the x-direction.
 
     Parameters
     ----------
-    cell_types : array_like, shape (Ny, Nx)
+    cell_types : ndarray, shape (Ny, Nx)
         Cell type at each grid location.
 
-    cell_widths_x : array_like, shape (Nx,)
-        Width of each control volume in the x-direction (m).
+    cell_widths_x : ndarray, shape (Nx,)
+        Cell dimensions in the x-direction (m).
 
-    cell_widths_y : array_like, shape (Ny,)
-        Width of each control volume in the y-direction (m).
+    cell_widths_y : ndarray, shape (Ny,)
+        Cell dimensions in the y-direction (m).
 
     conductivities : dict
-        Conductivity values for each cell type.
-
-        Format:
+        Conductivities for each cell type:
         {
             "Purkinje": (sigma_L, sigma_T),
             "Ventricle": (sigma_L, sigma_T)
         }
 
-        Conductivities are in S/m.
+        Units: S/m.
 
     Returns
     -------
     K : scipy.sparse.csr_matrix
-        Positive, conservative conductivity operator
-        of shape (Ny*Nx, Ny*Nx).
+        Positive conductivity operator of shape (Ny*Nx, Ny*Nx).
     """
 
     cell_types = np.asarray(cell_types)
     hx = np.asarray(cell_widths_x, dtype=float)
     hy = np.asarray(cell_widths_y, dtype=float)
 
-    # --------------------------------------------------
-    # 1. Validate input dimensions
-    # --------------------------------------------------
-
     if cell_types.ndim != 2:
         raise ValueError("cell_types must be a 2D array.")
 
     ny, nx = cell_types.shape
 
-    if hx.ndim != 1 or hx.size != nx:
-        raise ValueError(
-            "cell_widths_x must have length Nx."
-        )
+    if hx.shape != (nx,) or hy.shape != (ny,):
+        raise ValueError("Cell width arrays do not match grid dimensions.")
 
-    if hy.ndim != 1 or hy.size != ny:
-        raise ValueError(
-            "cell_widths_y must have length Ny."
-        )
+    if (np.any(~np.isfinite(hx)) or np.any(hx <= 0)
+            or np.any(~np.isfinite(hy)) or np.any(hy <= 0)):
+        raise ValueError("Cell dimensions must be finite and positive.")
 
-    if (
-        np.any(~np.isfinite(hx)) or np.any(hx <= 0)
-        or np.any(~np.isfinite(hy)) or np.any(hy <= 0)
-    ):
-        raise ValueError(
-            "Cell widths must be finite and positive."
-        )
-
-    # --------------------------------------------------
-    # 2. Assign longitudinal and transverse conductivities
-    #    to each cell according to its cell type
-    # --------------------------------------------------
-
-    sigma_L = np.zeros((ny, nx), dtype=float)
-    sigma_T = np.zeros((ny, nx), dtype=float)
+    # Assign conductivity values to each cell
+    sigma_L = np.zeros((ny, nx))
+    sigma_T = np.zeros((ny, nx))
 
     for cell_type in np.unique(cell_types):
 
         if cell_type not in conductivities:
-            raise ValueError(
-                f"No conductivity specified for {cell_type}."
-            )
+            raise ValueError(f"No conductivity specified for {cell_type}.")
 
         sigma_l, sigma_t = conductivities[cell_type]
 
-        if (
-            not np.isfinite(sigma_l) or sigma_l <= 0
-            or not np.isfinite(sigma_t) or sigma_t <= 0
-        ):
-            raise ValueError(
-                f"Conductivities for {cell_type} "
-                "must be finite and positive."
-            )
+        if (not np.isfinite(sigma_l) or sigma_l <= 0
+                or not np.isfinite(sigma_t) or sigma_t <= 0):
+            raise ValueError("Conductivities must be finite and positive.")
 
         mask = cell_types == cell_type
 
         sigma_L[mask] = sigma_l
         sigma_T[mask] = sigma_t
 
-    # --------------------------------------------------
-    # 3. Calculate cell areas and flatten indices
-    # --------------------------------------------------
-
+    # Cell areas
     areas = np.outer(hy, hx)
 
+    # Flattening convention: index = row * Nx + column
     def index(i, j):
         return i * nx + j
 
-    # Lists for sparse matrix assembly
     rows = []
     cols = []
     values = []
 
     def add_face(p, q, conductance):
-        """
-        Add the contribution from a shared cell face.
-
-        Each row is divided by its own cell area.
-        """
 
         area_p = areas.flat[p]
         area_q = areas.flat[q]
@@ -181,121 +151,184 @@ def variable_conductivity_matrix_2D(
             -conductance / area_q
         ])
 
-    # --------------------------------------------------
-    # 4. Calculate conductances across vertical faces
-    #    (longitudinal conductivity)
-    # --------------------------------------------------
-
+    # X-direction: longitudinal conductivity
     for i in range(ny):
-
         for j in range(nx - 1):
 
             p = index(i, j)
             q = index(i, j + 1)
 
-            resistance_left = (
-                hx[j] / (2.0 * sigma_L[i, j])
-            )
+            resistance_p = hx[j] / (2 * sigma_L[i, j])
+            resistance_q = hx[j + 1] / (2 * sigma_L[i, j + 1])
 
-            resistance_right = (
-                hx[j + 1] / (2.0 * sigma_L[i, j + 1])
-            )
+            conductance = hy[i] / (resistance_p + resistance_q)
 
-            face_conductance = hy[i] / (
-                resistance_left + resistance_right
-            )
+            add_face(p, q, conductance)
 
-            add_face(p, q, face_conductance)
-
-    # --------------------------------------------------
-    # 5. Calculate conductances across horizontal faces
-    #    (transverse conductivity)
-    # --------------------------------------------------
-
+    # Y-direction: transverse conductivity
     for i in range(ny - 1):
-
         for j in range(nx):
 
             p = index(i, j)
             q = index(i + 1, j)
 
-            resistance_bottom = (
-                hy[i] / (2.0 * sigma_T[i, j])
-            )
+            resistance_p = hy[i] / (2 * sigma_T[i, j])
+            resistance_q = hy[i + 1] / (2 * sigma_T[i + 1, j])
 
-            resistance_top = (
-                hy[i + 1] / (2.0 * sigma_T[i + 1, j])
-            )
+            conductance = hx[j] / (resistance_p + resistance_q)
 
-            face_conductance = hx[j] / (
-                resistance_bottom + resistance_top
-            )
+            add_face(p, q, conductance)
 
-            add_face(p, q, face_conductance)
-
-    # --------------------------------------------------
-    # 6. Assemble sparse conductivity matrix
-    # --------------------------------------------------
-
+    # Assemble sparse matrix
     n = nx * ny
 
     K = coo_matrix(
         (values, (rows, cols)),
-        shape=(n, n),
-        dtype=float
+        shape=(n, n)
     ).tocsr()
 
     return K
 
-def solve_extracellular_potential_2D(Ki, Ke, Vm, cell_widths, cell_lengths):
-    '''
-    Solve for the extracellular potential in 2D using the bidomain equations.
-    Parameters:
-    -----------
-    Ki: scipy.sparse.csr_matrix, intracellular conductivity matrix
-    Ke: scipy.sparse.csr_matrix, extracellular conductivity matrix
-    Vm: numpy.ndarray, transmembrane potential (V)
-    cell_widths: array_like, widths of cells (m)
-    cell_lengths: array_like, lengths of cells (m)
 
-    Returns:
-    --------
-    phi_e: numpy.ndarray, extracellular potential (V)
-    '''
-    
-    # Construct the system matrix and right-hand side
-    A = Ki + Ke
-    b = -(Ki @ Vm)
+def cell_areas_2D(cell_widths_x, cell_widths_y):
+    """
+    Return flattened cell areas in the same row-major order as the grid.
 
-    # Solve the linear system for phi_e
-    phi_e = spsolve(A, b)
+    The left null vector of the cell-centred finite-volume conductivity
+    operator is the vector of cell areas. These areas therefore provide
+    the correct weighting for the extracellular-potential gauge constraint.
+    """
+    hx = np.asarray(cell_widths_x, dtype=float)
+    hy = np.asarray(cell_widths_y, dtype=float)
+
+    if hx.ndim != 1 or hy.ndim != 1:
+        raise ValueError("Cell-width arrays must be one-dimensional.")
+    if hx.size == 0 or hy.size == 0:
+        raise ValueError("At least one cell is required in each direction.")
+    if (np.any(~np.isfinite(hx)) or np.any(hx <= 0)
+            or np.any(~np.isfinite(hy)) or np.any(hy <= 0)):
+        raise ValueError("Cell widths must be finite and positive.")
+
+    return np.outer(hy, hx).ravel()
+
+
+def solve_extracellular_potential_2D(
+    Ki, Ke, Vm, cell_widths_x, cell_widths_y
+):
+    """
+    Solve for extracellular potential in a 2D bidomain model.
+
+    The extracellular potential is defined up to an arbitrary constant.
+    A cell-area-weighted zero-mean gauge is imposed, analogous to the
+    volume-weighted gauge used in the 1D implementation.
+
+    Parameters
+    ----------
+    Ki, Ke : scipy sparse matrices, shape (N, N)
+        Intracellular and extracellular conductivity operators.
+    Vm : ndarray, shape (N,) or (Ny, Nx)
+        Scalar transmembrane potential at each cell (V).
+    cell_widths_x : ndarray, shape (Nx,)
+        Cell widths in the x-direction (m).
+    cell_widths_y : ndarray, shape (Ny,)
+        Cell widths in the y-direction (m).
+
+    Returns
+    -------
+    phi_e : ndarray, shape (N,)
+        Extracellular potential at each cell (V), flattened row-major.
+    """
+    Vm = np.asarray(Vm, dtype=float).ravel()
+    areas = cell_areas_2D(cell_widths_x, cell_widths_y)
+    n = Vm.size
+
+    if areas.size != n:
+        raise ValueError("Cell areas and Vm do not contain the same number of cells.")
+    if Ki.shape != (n, n) or Ke.shape != (n, n):
+        raise ValueError("Ki and Ke must be square matrices matching Vm.")
+    if not np.all(np.isfinite(Vm)):
+        raise ValueError("Vm must contain only finite values.")
+
+    A = (Ki + Ke).tocsr()
+    b = np.asarray(-(Ki @ Vm)).ravel()
+
+    # Enforce sum(area_i * phi_e_i) = 0 while resolving the constant nullspace.
+    ones = csr_matrix(np.ones((n, 1), dtype=float))
+    area_row = csr_matrix(areas.reshape(1, -1))
+    A_aug = bmat([[A, ones], [area_row, None]], format="csr")
+    b_aug = np.concatenate((b, [0.0]))
+
+    solution = spsolve(A_aug, b_aug)
+    phi_e = np.asarray(solution[:n], dtype=float)
+
+    if not np.all(np.isfinite(phi_e)):
+        raise FloatingPointError(
+            "Extracellular potential solve returned non-finite values."
+        )
 
     return phi_e
 
 def calculate_dVm(Ki, Vm, phi_e, beta, Cm, I_ion, I_stim):
     """
-    Calculate the rate of change of the transmembrane potential (dVm/dt)
-    using the bidomain equations in 2D.
+    Calculate transmembrane-voltage derivatives using the same convention
+    as Bidomain_functions_1D.py and coupling_1D.py.
 
-    Parameters:
-    -----------
-    Ki: scipy.sparse.csr_matrix, intracellular conductivity matrix
-    Vm: numpy.ndarray, transmembrane potential (V)
-    phi_e: numpy.ndarray, extracellular potential (V)
-    beta: float, surface-to-volume ratio (1/m)
-    Cm: float, membrane capacitance (F/m^2)
-    I_ion: numpy.ndarray, ionic current density (A/m^2), vector quantity
-    I_stim: numpy.ndarray, stimulus current density (A/m^2), vector quantity
+    The convention is:
+        dVm/dt = -1e-3 * Ki @ (Vm + phi_e) / (beta * Cm)
+                 - I_ion + I_stim
 
-    Returns:
-    --------
-    dVm_dt: numpy.ndarray, rate of change of transmembrane potential (V/s)
+    Positive I_stim is inward/depolarising, matching the 1D coupling code.
+    Ionic currents and stimulus currents remain scalar values per cell.
+
+    Parameters
+    ----------
+    Ki : scipy.sparse matrix, shape (N, N)
+        Intracellular conductivity operator.
+    Vm, phi_e : array_like, shape (N,)
+        Transmembrane and extracellular potentials.
+    beta, Cm : scalar or array_like, shape (N,)
+        Cell-wise membrane parameters.
+    I_ion, I_stim : scalar or array_like, shape (N,)
+        Scalar ionic and stimulus current values at each cell.
+
+    Returns
+    -------
+    dVm_dt : ndarray, shape (N,)
+        Transmembrane-voltage derivative, using the same units/convention
+        as the existing 1D implementation.
     """
-    
-    # Calculate the total current density
-    I_total = I_ion + I_stim
+    Vm = np.asarray(Vm, dtype=float).ravel()
+    phi_e = np.asarray(phi_e, dtype=float).ravel()
+    n = Vm.size
 
-    # Calculate the rate of change of Vm
-    dVm_dt = (1 / Cm) * (-beta * I_total - Ki @ phi_e)
+    if phi_e.size != n or Ki.shape != (n, n):
+        raise ValueError("Potential and conductivity dimensions do not match.")
 
-    return dVm_dt
+    def cell_profile(value, name):
+        arr = np.asarray(value, dtype=float)
+        try:
+            result = np.broadcast_to(arr, (n,))
+        except ValueError as exc:
+            raise ValueError(
+                f"{name} must be a scalar or contain one value per cell."
+            ) from exc
+        if not np.all(np.isfinite(result)):
+            raise ValueError(f"{name} must contain only finite values.")
+        return result
+
+    beta = cell_profile(beta, "beta")
+    Cm = cell_profile(Cm, "Cm")
+    I_ion = cell_profile(I_ion, "I_ion")
+    I_stim = cell_profile(I_stim, "I_stim")
+
+    if np.any(beta <= 0) or np.any(Cm <= 0):
+        raise ValueError("beta and Cm must be positive.")
+
+    phi_i = Vm + phi_e
+
+    return (
+        -1e-3 * (Ki @ phi_i) / (beta * Cm)
+        - I_ion
+        + I_stim
+    )
+
