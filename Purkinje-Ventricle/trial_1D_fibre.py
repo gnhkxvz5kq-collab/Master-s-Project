@@ -373,13 +373,13 @@ def run_plot_1D(
     return times, voltage_history
 
 times, voltage_history = run_plot_1D(
-    total_time = 500, 
-    dt = 0.005, 
-    N_p = 100,
-    N_v = 100,
-    cell_length_p = 0.000164,
+    total_time = 10, 
+    dt = 0.0005, 
+    N_p = 40,
+    N_v = 0,
+    cell_length_p = 0.0000164  ,
     cell_length_v = 0.00002,
-    sigma_i_p = 6 * 0.2,
+    sigma_i_p = 6 * 0.2 ,
     sigma_e_p= 6 * 0.6 , 
     sigma_i_v = 0.2, 
     sigma_e_v = 0.6, 

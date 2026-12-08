@@ -402,7 +402,7 @@ def purkinje_ventricle_bidomain_1D(
             phase = (t - stimulus_start) % stimulus_period
             if phase < stimulus_duration:
                 I_stim[:stimulus_cells] = stimulus_amp
-
+                
         phi_e = solve_extracellular_potential(Ki, Ke, Vm, widths)
         dVm = calculate_dVm(Ki, Vm, phi_e, beta, Cm, I_ion, I_stim)
         Vm_new = Vm + dt * dVm

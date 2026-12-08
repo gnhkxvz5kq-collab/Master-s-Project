@@ -312,8 +312,8 @@ def calculate_dVm(Ki, Vm, phi_e, beta, Cm, I_ion, I_stim):
             raise ValueError(
                 f"{name} must be a scalar or contain one value per cell."
             ) from exc
-        if not np.all(np.isfinite(result)):
-            raise ValueError(f"{name} must contain only finite values.")
+        #if not np.all(np.isfinite(result)):
+        #   raise ValueError(f"{name} must contain only finite values.")
         return result
 
     beta = cell_profile(beta, "beta")

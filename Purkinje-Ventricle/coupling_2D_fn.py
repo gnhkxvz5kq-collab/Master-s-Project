@@ -17,7 +17,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 import Bidomain_functions_2D as bd
 from Trovato import Purkinje_functions_tissues as purk
 from TWorld import Ventricle_func_tissues as vent
-
+import matplotlib.pyplot as plt
 
 def _two_values(name, values, dtype=float):
     """Convert a two-region input [Purkinje, ventricle] to a 1D pair."""
@@ -92,19 +92,19 @@ def _build_combined_grid(
     dx_p, dx_v = _two_values("cell_length", cell_length, dtype=float)
     dy_p, dy_v = _two_values("cell_width", cell_width, dtype=float)
 
-    if min(ny_p, ny_v, nx_p, nx_v) < 1:
-        raise ValueError("Each tissue must contain at least one cell in each direction.")
-    if ny_p != ny_v:
-        raise ValueError(
-            "The two regions must have the same number of y-rows "
-            "for this structured-grid implementation."
-        )
-    if not np.isclose(dy_p, dy_v, rtol=1e-10, atol=0.0):
-        raise ValueError(
-            "The two regions must use the same cell_width in the y-direction."
-        )
-    if min(dx_p, dx_v, dy_p) <= 0:
-        raise ValueError("Cell dimensions must be positive.")
+    #if min(ny_p, ny_v, nx_p, nx_v) < 1:
+    #    raise ValueError("Each tissue must contain at least one cell in each direction.")
+    #if ny_p != ny_v:
+     #   raise ValueError(
+      #      "The two regions must have the same number of y-rows "
+      #      "for this structured-grid implementation."
+      #  )
+    #if not np.isclose(dy_p, dy_v, rtol=1e-10, atol=0.0):
+    #    raise ValueError(
+    #       "The two regions must use the same cell_width in the y-direction."
+    #   )
+    #if min(dx_p, dx_v, dy_p) <= 0:
+    #    raise ValueError("Cell dimensions must be positive.")
 
     ny = ny_p
     nx = nx_p + nx_v
@@ -170,7 +170,7 @@ def coupling_2D_fn(
     stimulus_period=600.0,
     stimulus_duration=2.2,
     stimulus_amp=40.0,
-    stimulus_cells=1,
+    stimulus_locations=None,
     current_scale_p=1.0,
     current_scale_v=1.0,
     return_diagnostics=False,
@@ -204,8 +204,8 @@ def coupling_2D_fn(
         Surface-to-volume ratio and specific membrane capacitance.
     stimulus_amp : float
         Positive inward stimulus amplitude, consistent with the 1D coupling
-        convention. Applied to stimulus_cells cells in the leftmost column,
-        starting at the lowest-y row.
+        convention. Applied to stimulus_locations cells in the leftmost column,
+        starting at the lowest-y row. if None then the cell at (0,0) is stimulated
     current_scale_p, current_scale_v : float
         Multipliers on ionic currents returned by the respective cell models.
 
@@ -251,14 +251,6 @@ def coupling_2D_fn(
             f"Ventricle_initial_states must have shape "
             f"({n_v}, {len(vent.STATE_NAMES)}); got {v_states.shape}."
         )
-    if not 1 <= int(stimulus_cells) <= grid["ny"]:
-        raise ValueError(
-            "stimulus_cells must be between 1 and Ny; it specifies how many "
-            "cells in the leftmost column, starting at the lowest-y row, are stimulated."
-        )
-    if int(stimulus_cells) != stimulus_cells:
-        raise ValueError("stimulus_cells must be an integer.")
-
     beta_p, beta_v = _two_values("beta", beta)
     Cm_p, Cm_v = _two_values("Cm", Cm)
     if min(beta_p, beta_v, Cm_p, Cm_v) <= 0:
@@ -329,8 +321,42 @@ def coupling_2D_fn(
         dVm_history = np.empty((n_steps, n_total), dtype=float)
 
     # The first column contains the left-edge stimulus patch.
-    stimulus_indices = np.arange(int(stimulus_cells)) * grid["nx"]
+    # Specify stimulus locations as (row, column) coordinates.
+    if stimulus_locations is None:
+        stimulus_locations = [(0, 0)]  # Default: bottom-left Purkinje cell
 
+    stimulus_locations = np.asarray(stimulus_locations)
+
+    if stimulus_locations.ndim != 2 or stimulus_locations.shape[1] != 2:
+        raise ValueError(
+            "stimulus_locations must be a list of (row, column) coordinates."
+        )
+
+    if not np.issubdtype(stimulus_locations.dtype, np.integer):
+        if not np.all(np.isfinite(stimulus_locations)) or not np.all(
+        stimulus_locations == np.floor(stimulus_locations)
+        ):
+            raise ValueError("Stimulus row and column indices must be integers.")
+
+    stimulus_locations = stimulus_locations.astype(int)
+
+    rows = stimulus_locations[:, 0]
+    cols = stimulus_locations[:, 1]
+
+    if (
+        np.any(rows < 0) or np.any(rows >= grid["ny"])
+        or np.any(cols < 0) or np.any(cols >= grid["nx"])
+    ):
+        raise ValueError(
+            f"Stimulus locations must lie within the grid "
+            f"(Ny={grid['ny']}, Nx={grid['nx']})."
+        )
+
+    # Convert (row, column) coordinates into flattened matrix indices.
+    stimulus_indices = rows * grid["nx"] + cols
+
+    # Remove duplicate locations, if any.
+    stimulus_indices = np.unique(stimulus_indices)
     for step, t in enumerate(times[:-1]):
         if print_progress and (
             step == 0 or step % max(1, int(round(10.0 / dt))) == 0
@@ -435,4 +461,261 @@ def coupling_2D_fn(
     }
     return times, voltage_history, p_history, v_history, diagnostics
 
- 
+def run_and_plot_2D(
+    total_time, dt, no_cells_width, no_cells_length,
+    cell_length, cell_width, sigma_i, sigma_e, beta, Cm,
+    stimulus_amp=40.0, stimulus_duration=2.2,
+    stimulus_period=600.0, stimulus_start=0.0,
+    stimulus_locations=None, threshold=-30.0, trace_row=None,
+    trace_every=1, snapshot_times=None,
+    current_scale_p=1.0, current_scale_v=1.0,
+    purkinje_duration=1.0, purkinje_radius_cm=0.00175,
+    purkinje_geometry_length_cm=None,
+    ventricle_geometry_length_um=None,
+    ventricle_geometry_radius_um=10.25,
+    ventricle_parameters=None, return_diagnostics=False,
+    print_progress=True,
+):
+    """
+    Initialise both cell populations, run coupling_2D_fn, and plot:
+    voltage traces along a selected row, 2D voltage snapshots, a 2D
+    activation-time map, and separate longitudinal CV fits.
+
+    no_cells_width = [Ny_P, Ny_V] (must be equal)
+    no_cells_length = [Nx_P, Nx_V]
+    cell_length = [dx_P, dx_V] in metres
+    cell_width = [dy_P, dy_V] in metres (must be equal)
+    sigma_i/e accept the same isotropic/anisotropic formats as coupling_2D_fn.
+
+    Returns (times, voltage_history) by default, where voltage_history
+    has shape (n_times, Ny, Nx). With return_diagnostics=True, also
+    returns the diagnostics dictionary.
+    """
+
+    # 1. Grid dimensions
+    ny_p, ny_v = np.asarray(no_cells_width, dtype=int).ravel()
+    nx_p, nx_v = np.asarray(no_cells_length, dtype=int).ravel()
+    #if ny_p != ny_v:
+     #   raise ValueError("Purkinje and ventricular regions must have the same Ny.")
+    #if min(ny_p, ny_v, nx_p, nx_v) < 1:
+     #   raise ValueError("Each tissue must contain at least one cell in each direction.")
+    if int(trace_every) != trace_every or trace_every < 1:
+        raise ValueError("trace_every must be a positive integer.")
+
+    ny, nx = int(ny_p), int(nx_p + nx_v)
+    n_p, n_v = ny * int(nx_p), ny * int(nx_v)
+    if trace_row is None:
+        trace_row = ny // 2
+    #if int(trace_row) != trace_row or not 0 <= trace_row < ny:
+        #raise ValueError("trace_row must be a valid zero-based grid row.")
+    trace_row = int(trace_row)
+
+    # 2. Initialise cell states
+    purkinje_states = np.tile(purk.initial_state(), (n_p, 1))
+    ventricle_states = np.tile(vent.initial_state(), (n_v, 1))
+
+    # 3. Run coupled bidomain simulation
+    result = coupling_2D_fn(
+        total_time=total_time, dt=dt,
+        Purkinje_initial_states=purkinje_states,
+        Ventricle_initial_states=ventricle_states,
+        no_cells_width=no_cells_width,
+        no_cells_length=no_cells_length,
+        cell_length=cell_length, cell_width=cell_width,
+        sigma_i=sigma_i, sigma_e=sigma_e, beta=beta, Cm=Cm,
+        purkinje_duration=purkinje_duration,
+        purkinje_radius_cm=purkinje_radius_cm,
+        purkinje_geometry_length_cm=purkinje_geometry_length_cm,
+        ventricle_geometry_length_um=ventricle_geometry_length_um,
+        ventricle_geometry_radius_um=ventricle_geometry_radius_um,
+        ventricle_parameters=ventricle_parameters,
+        stimulus_start=stimulus_start,
+        stimulus_period=stimulus_period,
+        stimulus_duration=stimulus_duration,
+        stimulus_amp=stimulus_amp, stimulus_locations=stimulus_locations,
+        current_scale_p=current_scale_p, current_scale_v=current_scale_v,
+        return_diagnostics=return_diagnostics,
+        print_progress=print_progress,
+    )
+
+    if return_diagnostics:
+        times, voltage_flat, _, _, diagnostics = result
+    else:
+        times, voltage_flat = result
+        diagnostics = None
+
+    # Coupling output is flattened in row-major (y-row, x-column) order.
+    voltage_history = voltage_flat.reshape(len(times), ny, nx)
+
+    # 4. Cell-centre coordinates and tissue masks
+    dx_p, dx_v = np.asarray(cell_length, dtype=float).ravel()
+    dy_p, dy_v = np.asarray(cell_width, dtype=float).ravel()
+    #if not np.isclose(dy_p, dy_v, rtol=1e-10, atol=0.0):
+    #    raise ValueError("The two tissues must have the same cell_width in y.")
+
+    x_widths = np.r_[np.full(int(nx_p), dx_p), np.full(int(nx_v), dx_v)]
+    y_widths = np.full(ny, dy_p)
+    x_edges = np.r_[0.0, np.cumsum(x_widths)]
+    y_edges = np.r_[0.0, np.cumsum(y_widths)]
+    x_centres_mm = 0.5 * (x_edges[:-1] + x_edges[1:]) * 1e3
+    y_centres_mm = 0.5 * (y_edges[:-1] + y_edges[1:]) * 1e3
+    X_mm, Y_mm = np.meshgrid(x_centres_mm, y_centres_mm, indexing="xy")
+    interface_x_mm = x_edges[int(nx_p)] * 1e3
+
+    purkinje_mask = np.zeros((ny, nx), dtype=bool)
+    purkinje_mask[:, :int(nx_p)] = True
+    ventricle_mask = ~purkinje_mask
+
+    # 5. Voltage traces along a representative row
+    plt.figure(figsize=(11, 6))
+    for j in np.arange(0, nx, int(trace_every)):
+        tissue = "Purkinje" if j < nx_p else "Ventricle"
+        plt.plot(times, voltage_history[:, trace_row, j],
+                 label=f"{tissue} (row {trace_row}, col {j})")
+    plt.xlabel("Time (ms)")
+    plt.ylabel("Membrane potential (mV)")
+    plt.title(f"2D coupled tissue: voltage traces along row {trace_row}")
+    plt.legend(fontsize="small", ncol=2)
+    plt.grid(True)
+    plt.tight_layout()
+    plt.show()
+    # Use the same colour scale for every voltage snapshot.
+    vmin = np.nanmin(voltage_history)
+    vmax = np.nanmax(voltage_history)
+    # 6. 2D voltage snapshots
+    if snapshot_times is None:
+        snapshot_times = [0.5, 1,2,3,5,10]
+            #0.1 * total_time, 0.2 * total_time,
+                        #  0.3 * total_time, 0.4 * total_time, 0.5 * total_time, 0.6 * total_time, 0.7 * total_time, 0.8 * total_time, 0.9 * total_time, total_time]
+    snapshot_times = np.asarray(snapshot_times, dtype=float).ravel()
+    if (not np.all(np.isfinite(snapshot_times))
+            or np.any(snapshot_times < times[0])
+            or np.any(snapshot_times > times[-1])):
+        raise ValueError("snapshot_times must be finite and within the simulation.")
+
+    if snapshot_times.size:
+        fig, axes = plt.subplots(
+            1, snapshot_times.size,
+            figsize=(5 * snapshot_times.size, 4.5), squeeze=False
+        )
+        for ax, requested_time in zip(axes.ravel(), snapshot_times):
+            k = int(np.argmin(np.abs(times - requested_time)))
+            mesh = ax.pcolormesh(
+                x_edges * 1e3,
+                y_edges * 1e3,
+                voltage_history[k],
+                shading="flat",
+                cmap="viridis",
+                vmin=vmin,
+                vmax=vmax
+            )
+            ax.axvline(interface_x_mm, color="white", linestyle="--",
+                       linewidth=1.5)
+            ax.set_title(f"t = {times[k]:.2f} ms")
+            ax.set_xlabel("x (mm)")
+            ax.set_ylabel("y (mm)")
+            #fig.colorbar(mesh, ax=ax, label="Membrane potential (mV)")
+        fig.colorbar(
+            mesh,
+            ax=axes.ravel().tolist(),
+            label="Membrane potential (mV)",
+            shrink=0.85
+        )
+        fig.suptitle("Action-potential propagation through 2D coupled tissue")
+        fig.tight_layout()
+        plt.show()
+
+    # 7. First upward threshold crossing at each cell
+    activation_times = np.full((ny, nx), np.nan)
+    for i in range(ny):
+        for j in range(nx):
+            trace = voltage_history[:, i, j]
+            crossings = np.flatnonzero(
+                (trace[:-1] < threshold) & (trace[1:] >= threshold)
+            )
+            if crossings.size:
+                k = crossings[0]
+                v1, v2 = trace[k], trace[k + 1]
+                if v2 != v1:
+                    activation_times[i, j] = (
+                        times[k] + (threshold - v1)
+                        * (times[k + 1] - times[k]) / (v2 - v1)
+                    )
+
+    activated = np.isfinite(activation_times)
+
+    # 8. Activation-time map
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    mesh = ax.pcolormesh(
+        x_edges * 1e3, y_edges * 1e3,
+        np.ma.masked_invalid(activation_times), shading="flat"
+    )
+    ax.axvline(interface_x_mm, color="white", linestyle="--",
+               linewidth=1.5, label="Purkinje–ventricular interface")
+    fig.colorbar(mesh, ax=ax, label="Activation time (ms)")
+    ax.set_xlabel("x (mm)")
+    ax.set_ylabel("y (mm)")
+    ax.set_title(f"2D activation times (threshold = {threshold} mV)")
+    ax.legend()
+    fig.tight_layout()
+    plt.show()
+
+    # 9. Identify all stimulated cells for the conduction velocity calculation.
+    stimulated_mask = np.zeros((ny, nx), dtype=bool)
+
+    if stimulus_locations is None:
+        locations_for_mask = [(0, 0)]
+    else:
+        locations_for_mask = stimulus_locations
+
+    locations_for_mask = np.asarray(locations_for_mask, dtype=int)
+
+    stimulated_mask[
+        locations_for_mask[:, 0],
+        locations_for_mask[:, 1]
+    ] = True
+
+    def estimate_longitudinal_velocity(tissue_mask, tissue_name):
+        fit_mask = tissue_mask & activated & ~stimulated_mask
+        if np.count_nonzero(fit_mask) < 2:
+            print(f"Insufficient activated {tissue_name} cells to estimate CV.")
+            return None
+
+        x_fit = X_mm[fit_mask]
+        t_fit = activation_times[fit_mask]
+        slope, intercept = np.polyfit(x_fit, t_fit, 1)
+        if not np.isfinite(slope) or slope <= 0:
+            print(f"{tissue_name}: invalid/non-positive activation-time slope.")
+            return None
+
+        # 1 mm/ms = 1 m/s.
+        cv = 1.0 / slope
+        print(f"{tissue_name} longitudinal conduction velocity: {cv:.3f} m/s")
+
+        order = np.argsort(x_fit)
+        plt.figure(figsize=(8, 5))
+        plt.scatter(x_fit, t_fit, s=18, label="Cell activation times")
+        plt.plot(x_fit[order], (slope * x_fit + intercept)[order],
+                 label="Linear fit")
+        plt.xlabel("x (mm)")
+        plt.ylabel("Activation time (ms)")
+        plt.title(f"{tissue_name}: longitudinal activation-time fit")
+        plt.legend()
+        plt.grid(True)
+        plt.tight_layout()
+        plt.show()
+        return cv
+
+    cv_p = estimate_longitudinal_velocity(purkinje_mask, "Purkinje")
+    cv_v = estimate_longitudinal_velocity(ventricle_mask, "Ventricular")
+
+    # 10. Return results
+    if return_diagnostics:
+        diagnostics["activation_times"] = activation_times
+        diagnostics["conduction_velocity_purkinje_m_s"] = cv_p
+        diagnostics["conduction_velocity_ventricle_m_s"] = cv_v
+        diagnostics["x_centres_mm"] = x_centres_mm
+        diagnostics["y_centres_mm"] = y_centres_mm
+        return times, voltage_history, diagnostics
+
+    return times, voltage_history
