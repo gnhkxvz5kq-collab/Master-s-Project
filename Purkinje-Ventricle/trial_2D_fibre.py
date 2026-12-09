@@ -37,8 +37,8 @@ sigma_e = [
 times, voltage_history,diagnostics = coupling.run_and_plot_2D(
     total_time = 100, 
     dt = 0.0005, 
-    no_cells_width = [6,6],
-    no_cells_length = [30,30],
+    no_cells_width = [3,3],
+    no_cells_length = [10,10],
     cell_length= [0.000164, 0.00002],
     cell_width = [0.0000174 * 2, 0.000002],#0.000174 is the radius of the Purkinje cell 
     sigma_i = sigma_i,
@@ -48,7 +48,7 @@ times, voltage_history,diagnostics = coupling.run_and_plot_2D(
     stimulus_amp = 45.0,
     stimulus_duration = 2.2,
     stimulus_period = 600,
-    stimulus_locations = [[2, 1], [2,2],[2,3],[2,4],[2,0],[1,0],[1,1],[1,2],[1,3],[1,4],[0,0],[0,1],[0,2],[0,3],[0,4]],
+    stimulus_locations = [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
     return_diagnostics = True,
 )
 '''
@@ -63,7 +63,7 @@ y direction is the transverse direction for slower conduction velocity
 '''
 import matplotlib.pyplot as plt
 
-for row in range(5):
+for row in range(10):
     plt.plot(times, voltage_history[:, row, 0], label=f"Cell {row}")
 
 plt.xlabel("Time (ms)")

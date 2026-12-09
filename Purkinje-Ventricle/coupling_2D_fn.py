@@ -272,7 +272,14 @@ def coupling_2D_fn(
         grid["cell_widths_y"],
         conductivities_e,
     )
-
+    extracellular_solver = (
+    bd.prepare_extracellular_solver_2D(
+        Ki,
+        Ke,
+        grid["cell_widths_x"],
+        grid["cell_widths_y"]
+    )
+)
     # Cell-wise membrane properties in the same flattened order as Ki and Ke.
     flat_types = grid["cell_types"].ravel()
     beta_profile = np.where(flat_types == "Purkinje", beta_p, beta_v)
@@ -393,11 +400,9 @@ def coupling_2D_fn(
                 I_stim[stimulus_indices] = stimulus_amp
 
         # Solve the extracellular field and calculate the common voltage update.
-        phi_e = bd.solve_extracellular_potential_2D(
-            Ki, Ke, Vm,
-            grid["cell_widths_x"],
-            grid["cell_widths_y"],
-        )
+        phi_e = bd.solve_extracellular_potential_2D_fast(
+            extracellular_solver, Ki, Vm
+            )
         dVm = bd.calculate_dVm(
             Ki, Vm, phi_e,
             beta_profile, Cm_profile,

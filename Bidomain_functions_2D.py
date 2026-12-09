@@ -1,8 +1,7 @@
 
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix, bmat
-from scipy.sparse.linalg import spsolve
-
+from scipy.sparse.linalg import spsolve, splu
 
 def cell_locations(no_cells_width, no_cells_length,
                    cell_length, cell_width):
@@ -211,6 +210,51 @@ def cell_areas_2D(cell_widths_x, cell_widths_y):
 
     return np.outer(hy, hx).ravel()
 
+def prepare_extracellular_solver_2D(
+    Ki, Ke, cell_widths_x, cell_widths_y
+):
+    """
+    Construct and factorise the extracellular potential
+    matrix once for reuse throughout the simulation.
+    """
+
+    areas = cell_areas_2D(
+        cell_widths_x, cell_widths_y
+    )
+
+    n = areas.size
+
+    A = (Ki + Ke).tocsc()
+
+    ones = csr_matrix(np.ones((n, 1)))
+
+    area_row = csr_matrix(
+        areas.reshape(1, -1)
+    )
+
+    A_aug = bmat(
+        [[A, ones],
+         [area_row, None]],
+        format="csc"
+    )
+
+    solver = splu(A_aug)
+
+    return solver
+
+def solve_extracellular_potential_2D_fast(
+    solver, Ki, Vm
+):
+
+    Vm = np.asarray(Vm, dtype=float).ravel()
+
+    b = -(Ki @ Vm)
+
+    b_aug = np.concatenate((b, [0.0]))
+
+    solution = solver.solve(b_aug)
+
+    return solution[:-1]
 
 def solve_extracellular_potential_2D(
     Ki, Ke, Vm, cell_widths_x, cell_widths_y
